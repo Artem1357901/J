@@ -6,8 +6,14 @@ const camera = new BABYLON.ArcRotateCamera(
 "camera", -Math.PI / 2, 0.95, 24,
 new BABYLON.Vector3(0, 0, 0), scene);
 
-new BABYLON.HemisphericLight(
-"sun", new BABYLON.Vector3(0, 1, 0), scene);
+const skyLight = new BABYLON.HemisphericLight(
+"sky", new BABYLON.Vector3(0, 1, 0), scene
+);
+skyLight.intensity = 0.75;
+const sun = new BABYLON.DirectionalLight(
+"sun", new BABYLON.Vector3(-1, -2, 1), scene
+);
+sun.intensity = 0.55;
 
 const cube = BABYLON.MeshBuilder.CreateBox(
 "cube", { size: 1 }, scene);
@@ -19,20 +25,46 @@ cube.position.set(-6, 0.5, 0);
 
 const platforms = [];
 const enemies = [];
-const charges = [];
+const zarayd =[];
 const green = new BABYLON.StandardMaterial("green", scene);
 green.diffuseColor = new BABYLON.Color3(0.22, 0.72, 0.43);
+const grass = new BABYLON.DynamicTexture(
+"grass", { width: 128, height: 128 }, scene, true
+);
+const ctx = grass.getContext();
+ctx.fillStyle = "#71c950";
+ctx.fillRect(0, 0, 128, 128);
+ctx.fillStyle = "#91df65";
+ctx.fillRect(0, 0, 64, 64);
+ctx.fillRect(64, 64, 64, 64);
+grass.update();
+green.diffuseTexture = grass;
+green.diffuseColor = new BABYLON.Color3(1, 1, 1);
+green.specularColor = new BABYLON.Color3(0, 0, 0);
 const blue = new BABYLON.StandardMaterial("blue", scene);
 blue.diffuseColor = new BABYLON.Color3(0.12, 0.55, 0.95);
 const red = new BABYLON.StandardMaterial("red", scene);
 red.diffuseColor = new BABYLON.Color3(0.95, 0.18, 0.25);
-const yellow = new BABYLON.StandardMaterial("yellow", scene);
-yellow.diffuseColor = new BABYLON.Color3(1, 0.9, 0.1);
+const decorations = [];
+function makeMaterial(name, r, g, b) {
+const mat = new BABYLON.StandardMaterial(name, scene);
+mat.diffuseColor = new BABYLON.Color3(r, g, b);
+return mat;
+}
+const bark = makeMaterial("bark", 0.48, 0.25, 0.12);
+const leaves = makeMaterial("leaves", 0.15, 0.65, 0.28);
+const stone = makeMaterial("stone", 0.54, 0.60, 0.69);
+const soil = makeMaterial("soil", 0.58, 0.35, 0.18);
+const cloudMat = makeMaterial("cloud", 0.94, 0.98, 1);
+const ringMat = makeMaterial("ring", 0.15, 0.9, 1);
+ringMat.emissiveColor = new BABYLON.Color3(0, 0.45, 0.55);
+blue.emissiveColor = new BABYLON.Color3(0, 0.12, 0.25);
+
 const ENEMY_SPEED = 1.6;
-const GOAL_TEXT = "Собери все заряды и доберись до маяка";
 function addPlatform(x, z, width, depth, top, material) {
 const mesh = BABYLON.MeshBuilder.CreateBox(
 "platform", { width, height: 0.6, depth }, scene);
+
 
 mesh.position.set(x, top - 0.3, z);
 mesh.material = material;
@@ -51,12 +83,21 @@ const levels =
         [-1.7, 1, 3, 4, 0.4],
         [2.7, -1, 3, 4, 0.8],
         [6.8, 1, 3, 4, 1.2]
+    ],
+    [
+        [-7, 0, 3.2, 4, 0],
+        [-2.6, 1.2, 3.2, 4, 0.5],
+        [1.8, -0.4, 3.2, 4, 1],
+        [6.2, 0.8, 3.2, 4, 1.5]
     ]
 ];
 
 let keys = {};
 let jumpRequested = false;
 window.addEventListener("keydown", (event) => {
+if (state !== "playing") return;
+keys[event.code] = true;
+
 keys[event.code] = true;
 if (event.code === "Space") {
 event.preventDefault();
@@ -70,9 +111,33 @@ keys = {};
 jumpRequested = false;});
 
 const scoreBox = document.getElementById("score");
-const goal = document.getElementById("goal");
-const livesBox = document.getElementById("lives");
+const hint = document.getElementById("hint");
+const message = document.getElementById("message");
 const restart = document.getElementById("restart");
+const menu = document.getElementById("menu");
+const play = document.getElementById("play");
+const soundButton = document.getElementById("sound");
+const openMenu = document.getElementById("openMenu");
+const audio = new Audio();
+audio.volume = 0.35;
+let soundOn = true;
+function playSound(name) {
+if (!soundOn) return;
+audio.src = "./sounds/" + name + ".wav";
+audio.play().catch((error) => {
+console.warn("Звук не запустился:", error);
+});
+}
+soundButton.addEventListener("click", () => {
+soundOn = !soundOn;
+soundButton.textContent = soundOn ?
+"Звук: вкл." : "Звук: выкл.";
+if (!soundOn) audio.pause();
+else playSound("start");
+soundButton.blur();
+});
+
+
 const SPEED = 4.5;
 const JUMP = 6.8;
 const GRAVITY = 16;
@@ -81,21 +146,80 @@ let grounded = true;
 let lives = 3;
 let state = "playing";
 let level = 0;
-let collected = 0;
-const TOTAL_CHARGES = levels.length * 2;
+
+function addTree(p) {
+const x = p.x - p.width / 2 + 0.48;
+const z = p.z + p.depth / 2 - 0.48;
+const trunk = BABYLON.MeshBuilder.CreateCylinder(
+"trunk", { height: 0.8, diameter: 0.22 }, scene
+);
+trunk.position.set(x, p.top + 0.4, z);
+trunk.material = bark;
+const crown = BABYLON.MeshBuilder.CreateSphere(
+"crown", { diameter: 0.95, segments: 8 }, scene
+);
+crown.position.set(x, p.top + 1.05, z);
+crown.material = leaves;
+decorations.push(trunk, crown);
+}
+function addRock(p) {
+const rock = BABYLON.MeshBuilder.CreateSphere(
+"rock", { diameter: 0.65, segments: 6 }, scene
+);
+rock.scaling.set(1, 0.6, 0.8);
+rock.position.set(p.x - p.width / 2 + 0.5,
+p.top + 0.195, p.z + p.depth / 2 - 0.5);
+rock.material = stone;
+decorations.push(rock);
+}
+function addBase(p) {
+const base = BABYLON.MeshBuilder.CreateBox(
+"base", { width: p.width, height: 0.8,
+depth: p.depth }, scene
+);
+base.position.set(p.x, p.top - 1, p.z);
+base.material = soil;
+decorations.push(base);
+}
+
+function decorateLevel() {
+for (const p of platforms) addBase(p);
+addTree(platforms[0]);
+addRock(platforms[1]);
+const last = platforms[platforms.length - 1];
+const ring = BABYLON.MeshBuilder.CreateTorus(
+"ring", { diameter: 1.5, thickness: 0.12 }, scene
+);
+ring.position.set(last.x, last.top + 0.08, last.z);
+ring.material = ringMat;
+decorations.push(ring);
+}
+
+function addCloud(x, y, z) {
+for (let i = 0; i < 3; i++) {
+const puff = BABYLON.MeshBuilder.CreateSphere(
+"cloud", { diameter: 1.7, segments: 12 }, scene
+);
+puff.position.set(x + i * 0.8, y, z);
+puff.scaling.set(1, 0.55, 0.7);
+puff.material = cloudMat;
+}
+}
+addCloud(-9, 3.5, 6);
+addCloud(1, 4.2, 8);
+addCloud(8, 3.5, 7);
 
 function loadLevel(index)
 {
+    for (const mesh of decorations) {
+mesh.dispose();
+}
+decorations.length = 0;
     for (const e of enemies)
     {
         e.mesh.dispose();
     }
     enemies.length = 0;
-    for (const c of charges)
-    {
-        c.mesh.dispose();
-    }
-    charges.length = 0;
     for (const p of platforms)
     {
         p.mesh.dispose();
@@ -109,21 +233,12 @@ function loadLevel(index)
         const material = i === map.length - 1 ? blue : green;
         addPlatform(x, z, width, depth, top, material);
     }
-    addEnemy(platforms[1]);
-    addEnemy(platforms[2]);
-    addCharge(platforms[1]);
-    addCharge(platforms[2]);
+    decorateLevel();
+addEnemy(platforms[1]);
+addEnemy(platforms[2]);
+    hint.textContent = "Избегай красных шаров!";
     respawn();
     updateHUD();
-}
-
-function addCharge(p)
-{
-    const mesh = BABYLON.MeshBuilder.CreateSphere(
-    "charge", { diameter: 0.55 }, scene);
-    mesh.material = yellow;
-    mesh.position.set(p.x - 0.9, p.top + 0.32, p.z);
-    charges.push({ mesh, collected: false });
 }
 
 function addEnemy(p)
@@ -133,6 +248,8 @@ function addEnemy(p)
     mesh.position.set(p.x, p.top + 0.45, p.z - 1.2);
     enemies.push({ mesh, minZ: p.z - 1.2, maxZ: p.z + 1.2, direction: 1 });
 }
+
+
 
 function moveEnemies(dt)
 {
@@ -163,49 +280,23 @@ function touchEnemy()
     return false;
 }
 
-function collectCharges()
-{
-    for (const c of charges)
-    {
-        if (!c.collected)
-        {
-            const distance = BABYLON.Vector3.Distance(cube.position, c.mesh.position);
-            if (distance < 0.9)
-            {
-                c.collected = true;
-                c.mesh.setEnabled(false);
-                collected += 1;
-                updateHUD();
-            }
-        }
-    }
+function loseLife(text) {
+lives -= 1;
+respawn();
+updateHUD();
+hint.textContent = text;
+if (lives === 0) {
+finish("Проигрыш! Попробуй ещё раз.", "lose");
+} else {
+playSound("hit");
+}
 }
 
-function allChargesCollected()
-{
-    for (const c of charges)
-    {
-        if (!c.collected) return false;
-    }
-    return true;
-}
-
-function loseLife()
-{
-    lives -= 1;
-    respawn();
-    updateHUD();
-    if (lives === 0)
-        {
-            finish("Проигрыш! Попробуй ещё раз.")
-        }
-    
-}
 
 function updateHUD() 
 {
-    livesBox.textContent = "Жизни: " + lives;
-    scoreBox.textContent = "Заряды: " + collected + "/" + TOTAL_CHARGES;
+    scoreBox.textContent = "Уровень: " + (level + 1) +
+    "/" + levels.length + " Жизни: "  + lives;
 }
 
 function respawn() 
@@ -218,22 +309,44 @@ function respawn()
     jumpRequested = false;
 }
 
-function finish(text) {
+function finish(text, soundName) {
 state = "finished";
-goal.textContent = text;}
+message.textContent = text;
+playSound(soundName);
+}
+
 
 function resetGame() 
 {
     lives = 3;
-    collected = 0;
     state = "playing";
-    goal.textContent = GOAL_TEXT;
+    message.textContent = "";
+    hint.textContent = "WASD + пробел. Дойди до финиша.";
     loadLevel(0);
     restart.blur();
 }
 
-restart.addEventListener("click", resetGame);
+
+function showMenu() {
+state = "menu";
+keys = {};
+jumpRequested = false;
+audio.pause();
+menu.hidden = false;
+play.focus();
+}
+function startGame() {
+menu.hidden = true;
 resetGame();
+play.blur();
+playSound("start");
+}
+play.addEventListener("click", startGame);
+restart.addEventListener("click", startGame);
+openMenu.addEventListener("click", showMenu);
+resetGame();
+showMenu();
+
 
 function overPlatform(p) {
 return Math.abs(cube.position.x - p.x) <= p.width / 2 &&
@@ -241,6 +354,12 @@ Math.abs(cube.position.z - p.z) <= p.depth / 2;}
 
 function moveVertical(dt) {
 if (jumpRequested && grounded) {
+if (jumpRequested && grounded) {
+playSound("jump");
+vy = JUMP;
+grounded = false;
+}
+
 vy = JUMP;
 grounded = false;}
 
@@ -268,32 +387,29 @@ if (keys["KeyW"]) cube.position.z += step;
 if (keys["KeyS"]) cube.position.z -= step;
 moveVertical(dt);
 moveEnemies(dt);
-collectCharges();
 if (touchEnemy())
 {
-    loseLife();
+    loseLife("Попался! Вернись к старту.");
 }
 else if (cube.position.y < -4)
 {
-    loseLife();
+    loseLife("ТЫ упал! Попробуй снова.");
 }
+
 
 const last = platforms[platforms.length - 1];
 if (state === "playing" && grounded && overPlatform(last))
 {
-    if (level + 1 < levels.length)
-    {
-        if (allChargesCollected())
-        {
-            loadLevel(level + 1);
-        }
-    }
-    else if (collected === TOTAL_CHARGES)
-    {
-        finish("Победа! Маяк заряжен! Все заряды собраны!")
-    }
+    if (level + 1 < levels.length) {
+playSound("next");
+loadLevel(level + 1);
+} else {
+finish("Победа! Все уровни пройдены!", "win");
+}
+
 
 }}
 
 scene.render();});
 window.addEventListener("resize", () => engine.resize());
+
